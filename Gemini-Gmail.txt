@@ -1,0 +1,92 @@
+﻿מדריך למחשב | Gemini בג׳ימייל
+לקריאה אין צורך באינטרנט. ההגדרה דורשת גישה לשירותי גוגל המפורטים בהמשך. אם אתר חסום, פנה לנטפרי לבדיקתו.
+
+במחשב מגדירים פעם אחת. אחר כך שולחים מאפליקציית Gmail הודעת טקסט לכתובת האישית בתוספת ‎+ai לפני הסימן @. לדוגמה, בעל הכתובת yourname@gmail.com ישלח אל yourname+ai@gmail.com. אין צורך לפתוח חשבון נוסף.
+
+לפני שמתחילים הקוד מיועד לחשבון Gmail פרטי ומבקש הרשאות רחבות לג׳ימייל, כולל קריאה ושליחה. הוא שולח ל־Gemini את גוף ההודעה כולל חתימה וציטוטים. במסלול החינמי גוגל עשויה להשתמש בתוכן לשיפור השירות. הימנע ממידע רגיש. כל בקשה נפרדת, ללא זיכרון או עיבוד קבצים.
+
+ 1. יצירת מפתח
+
+פתח את Google AI Studio ( https://aistudio.google.com/apikey ) ובדוק בתמונת הפרופיל שאתה בחשבון הרצוי. אם כבר יצרת מפתח, אפשר להשתמש בו. אחרת בחר Create API key ופרויקט ללא חיוב. בדוק במחירון ( https://ai.google.dev/gemini-api/docs/pricing ) שהמודל זמין בחינם בחשבונך. אם נדרש חיוב, עצור. שמור את המפתח באופן פרטי ואל תשלח אותו במייל.
+
+ 2. הכנת הפרויקט
+
+פתח את Apps Script ( https://script.google.com/home ) באותו חשבון. בחר פרויקט חדש או את הפרויקט הריק שפתחת בטלפון. תן לו שם Gemini Mail. לצד ״שירותים״ (Services) לחץ על +, בחר Gmail API ולחץ על הוספה. השאר את השם Gmail.
+
+לחץ על גלגל השיניים של הגדרות הפרויקט. בתחתית, תחת Script Properties, הוסף מאפיין בשם GEMINI_KEY. הדבק בשדה הערך את המפתח ושמור. אל תשתף את הפרויקט עם אחרים.
+
+ 3. הדבקת הקוד
+
+חזור לעורך דרך הסמל ‎<>‎. לחץ בתוך קובץ הקוד, סמן הכול באמצעות Ctrl+A והדבק את הקוד הבא במלואו במקום הקוד הקודם. שמור ב־Ctrl+S. אין צורך ללחוץ על ״פריסה״.
+
+תחילת הקוד — העתק מהשורה הבאה
+function stop() {
+  ScriptApp.getProjectTriggers().filter(t =>
+    t.getHandlerFunction() === 'checkMail'
+  ).forEach(t => ScriptApp.deleteTrigger(t));
+}
+
+function start() {
+  stop();
+  const p = PropertiesService.getUserProperties();
+  if (!PropertiesService.getScriptProperties().getProperty('GEMINI_KEY')) throw Error('Missing GEMINI_KEY');
+  p.setProperty('since', String(Date.now()));
+  ScriptApp.newTrigger('checkMail').timeBased().everyMinutes(5).create();
+}
+
+function checkMail() {
+  const lock = LockService.getUserLock();
+  if (!lock.tryLock(1000)) return;
+  try {
+    const p = PropertiesService.getUserProperties();
+    const key = PropertiesService.getScriptProperties().getProperty('GEMINI_KEY');
+    const me = Session.getEffectiveUser().getEmail().toLowerCase();
+    const ai = me.replace('@', '+ai@');
+    const since = Number(p.getProperty('since'));
+    if (!since || !key || !me.endsWith('@gmail.com')) return;
+    const addr = s => s.trim().replace(/^.*<([^<>]+)>$/, '$1').toLowerCase();
+    const seen = JSON.parse(p.getProperty('seen') || '[]');
+    const list = Gmail.Users.Messages.list('me', {
+      labelIds: ['SENT'], q: 'to:' + ai + ' newer_than:1d', maxResults: 50
+    });
+    for (const item of (list.messages || []).reverse()) {
+      if (seen.includes(item.id)) continue;
+      const m = GmailApp.getMessageById(item.id);
+      if (m.getDate().getTime() < since || addr(m.getFrom()) !== me ||
+          addr(m.getTo()) !== ai || m.getCc() || m.getBcc()) continue;
+      const body = m.getPlainBody().trim();
+      if (!body) continue;
+      seen.push(item.id);
+      p.setProperty('seen', JSON.stringify(seen.slice(-100)));
+      const model = PropertiesService.getScriptProperties().getProperty('MODEL') || 'gemini-3.1-flash-lite';
+      const r = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/' +
+        encodeURIComponent(model) + ':generateContent', {
+        method: 'post', contentType: 'application/json',
+        headers: {'x-goog-api-key': key}, muteHttpExceptions: true,
+        payload: JSON.stringify({contents: [{parts: [{text: body}]}]})
+      });
+      if (r.getResponseCode() !== 200) throw Error('Gemini ' + r.getResponseCode());
+      const answer = JSON.parse(r.getContentText()).candidates?.[0]?.content?.parts
+        ?.filter(x => !x.thought).map(x => x.text || '').join('\n');
+      if (!answer) throw Error('Empty answer');
+      GmailApp.sendEmail(me, 'Gemini | ' + m.getSubject().slice(0,150),
+        answer, {name:'Gemini', replyTo:ai});
+      return;
+    }
+  } finally { lock.releaseLock(); }
+}
+סוף הקוד — עד השורה הקודמת
+
+ 4. הפעלה ובדיקה
+
+ברשימת הפונקציות ליד כפתור ההפעלה בחר start ולחץ על הפעלה פעם אחת. בדוק את החשבון וההרשאות. אם אינך מזהה את הפרויקט או שיש אזהרה שאינך מבין, עצור. אחרי שההרצה הסתיימה בהצלחה, שלח הודעה חדשה מהכתובת הראשית לכתובת שלך עם ‎+ai בלבד, בלי עותקים. כתוב בגוף ההודעה ״כמה זה 2 ועוד 3?״.
+
+הקוד בודק כל חמש דקות ועונה לבקשה אחת בכל פעם. חפש בג׳ימייל את הנושא Gemini. התשובה תגיע מהחשבון שלך. כשאתה לוחץ על ״השב״ בדוק שהנמען כולל ‎+ai. כדי למנוע שליחת ציטוטים, פתח מייל חדש.
+
+ 5. אם אין תשובה
+
+אחרי עשר דקות בדוק את הנמען ואת ״הפעלות״ (Executions) בפרויקט. שגיאת 403 עשויה להעיד על מגבלת גישה, 429 על מכסה ו־404 על מודל שאינו זמין. במקרה של 404 בחר מודל טקסט זמין ( https://ai.google.dev/gemini-api/docs/models ) עם מכסה חינמית והוסף בהגדרות הפרויקט מאפיין בשם MODEL עם מזהה המודל בלבד. אחרי תיקון שלח הודעה חדשה. הקוד מסמן בקשה לפני הפנייה כדי למנוע ניסיונות חוזרים אוטומטיים.
+
+ 6. עצירה
+
+בחר stop ולחץ על הפעלה. ודא במסך השעון (Triggers) שלא נשאר תזמון של checkMail. לסיום קבוע מחק גם את המפתח מהגדרות הפרויקט ובטל אותו ב־AI Studio אם אינו בשימוש אחר.
